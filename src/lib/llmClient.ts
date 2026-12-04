@@ -250,8 +250,8 @@ export async function validateApiKey(key: string): Promise<boolean> {
         'Authorization': `Bearer ${key}`,
       },
       body: JSON.stringify({
-        model: 'MiniMax-M3',
-        max_tokens: 16,
+        model: 'MiniMax-M4',
+        max_tokens: 64,
         messages: [{ role: 'user', content: 'ping' }],
       }),
     });
@@ -281,7 +281,7 @@ export async function validateApiKey(key: string): Promise<boolean> {
 const RESUME_TEXT_LIMIT = 20_000;
 // 简历解析的输出预算 —— 一份完整 Candidate JSON(5 段工作经历 + 教育 + 项目 + 技能)
 // 实测要 3000~4000 token, 2000 会被静默截断。
-// 关推理后 reasoning 不再吃预算, 但仍留足余量, 免得边缘情况又被掐断。
+// M4 的推理 token 也算在预算里 (effort=low 实测吃掉 991), 16k 留足余量。
 const RESUME_MAX_TOKENS = 16_000;
 // 简历解析的超时。
 //
@@ -293,6 +293,8 @@ const RESUME_MAX_TOKENS = 16_000;
 const PARSE_TIMEOUT_MS = 55_000;
 // 问答 / 摘要润色等常规调用的超时 (服务端平台上限 60s)
 const DEFAULT_CALL_TIMEOUT_MS = 58_000;
+// 问答 / 润色的输出预算 —— M4 的推理 token 先吃预算, 800/1200 会被推理吃光
+const QA_MAX_TOKENS = 4000;
 
 const VALID_DEGREES = new Set(['博士', '硕士', '本科', '专科', '其他']);
 
@@ -333,11 +335,11 @@ export async function parseResumeWithLLM(
   // 用户自定义 Key → 直连；否则走后端中转
   const userKey = keyGetter();
   try {
-    // 抽取任务不需要推理 —— M3 关掉 reasoning 后实测 2.8s / 6.1s,
-    // 比带推理的 16.9s / 24.1s 快一个数量级, 归一化结果一致。
+    // 抽取任务不需要多少推理 —— M4 关不掉推理 (会 400), 只能压到 effort=low:
+    // 实测 13.9s, 默认自适应是 31.9s (会超服务端 25s 单次超时)。
     const raw = await (userKey
-      ? directCall(userKey, messages, { maxTokens: RESUME_MAX_TOKENS, temperature: 0.1, thinking: 'disabled', timeoutMs: PARSE_TIMEOUT_MS })
-      : proxiedCall(messages, { maxTokens: RESUME_MAX_TOKENS, temperature: 0.1, thinking: 'disabled', timeoutMs: PARSE_TIMEOUT_MS }));
+      ? directCall(userKey, messages, { maxTokens: RESUME_MAX_TOKENS, temperature: 0.1, effort: 'low', timeoutMs: PARSE_TIMEOUT_MS })
+      : proxiedCall(messages, { maxTokens: RESUME_MAX_TOKENS, temperature: 0.1, effort: 'low', timeoutMs: PARSE_TIMEOUT_MS }));
 
     const truncated = raw.finishReason === 'length';
     if (truncated) {
@@ -679,10 +681,10 @@ export async function polishSummary(rawSummary: string, ctx: AskContext): Promis
 
   const userKey = keyGetter();
   if (userKey) {
-    return (await directCall(userKey, messages, { maxTokens: 1200, temperature: 0.4 })).content;
+    return (await directCall(userKey, messages, { maxTokens: QA_MAX_TOKENS, temperature: 0.4 })).content;
   }
 
-  return (await proxiedCall(messages, { maxTokens: 1200, temperature: 0.4 })).content;
+  return (await proxiedCall(messages, { maxTokens: QA_MAX_TOKENS, temperature: 0.4 })).content;
 }
 
 function buildPolishPrompt(rawSummary: string, ctx: AskContext): string {
@@ -732,11 +734,11 @@ export async function askAboutAnalysis(question: string, ctx: AskContext): Promi
   // 用户自定义 Key - 走直连（高级用户 override）
   const userKey = keyGetter();
   if (userKey) {
-    return (await directCall(userKey, messages)).content;
+    return (await directCall(userKey, messages, { maxTokens: QA_MAX_TOKENS })).content;
   }
 
   // 默认 - 走后端中转
-  return (await proxiedCall(messages)).content;
+  return (await proxiedCall(messages, { maxTokens: QA_MAX_TOKENS })).content;
 }
 
 /** 一次模型调用的结果 —— finishReason='length' 表示输出被 max_tokens 掐断 */
@@ -749,10 +751,10 @@ type CallOptions = {
   maxTokens?: number;
   temperature?: number;
   /**
-   * 思考开关。抽取类任务传 'disabled' —— M3 关掉 reasoning 实测 6s vs 24s。
-   * 不传 = 保持模型默认 (开推理), 问答/润色这类推理型任务要保持默认。
+   * 推理强度。抽取类任务传 'low' —— M4 关不掉推理 (会 400),
+   * 不传 = 模型自适应默认, 问答/润色这类推理型任务保持默认。
    */
-  thinking?: 'disabled' | 'adaptive';
+  effort?: 'low';
   /** 单次调用超时 —— 不传就用默认预算 */
   timeoutMs?: number;
 };
@@ -768,9 +770,9 @@ async function proxiedCall(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         messages,
-        max_tokens: options?.maxTokens ?? 800,
+        max_tokens: options?.maxTokens ?? QA_MAX_TOKENS,
         temperature: options?.temperature ?? 0.5,
-        ...(options?.thinking ? { thinking: { type: options.thinking } } : {}),
+        ...(options?.effort ? { reasoning: { effort: options.effort } } : {}),
       }),
       // 真正取消请求 —— 原来用 Promise.race 只是前端不等了, 请求还在后端跑完,
       // 白占配额。上游挂住时至少能停下来。
@@ -811,11 +813,11 @@ async function directCall(
       'Authorization': `Bearer ${userKey}`,
     },
     body: JSON.stringify({
-      model: 'MiniMax-M3',
-      max_tokens: options?.maxTokens ?? 800,
+      model: 'MiniMax-M4',
+      max_tokens: options?.maxTokens ?? QA_MAX_TOKENS,
       temperature: options?.temperature ?? 0.5,
       messages,
-      ...(options?.thinking ? { thinking: { type: options.thinking } } : {}),
+      ...(options?.effort ? { reasoning: { effort: options.effort } } : {}),
     }),
     signal: AbortSignal.timeout(options?.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS),
   });

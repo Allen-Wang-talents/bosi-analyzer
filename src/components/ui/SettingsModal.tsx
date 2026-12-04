@@ -205,7 +205,7 @@ function ApiKeyTab({ settings, updateSettings }: { settings: any; updateSettings
         <div className="text-xs text-fg-muted leading-relaxed space-y-1">
           {serverAvailable ? (
             <>
-              <p>✓ 模型: <span className="text-fg font-medium">{serverModel || 'MiniMax-M3'}</span></p>
+              <p>✓ 模型: <span className="text-fg font-medium">{serverModel || 'MiniMax-M4'}</span></p>
               <p>✓ 所有用户共享同一 Key，按 IP 限流 30 次/分钟</p>
             </>
           ) : (

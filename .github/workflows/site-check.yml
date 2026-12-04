@@ -97,13 +97,13 @@ jobs:
           }
           echo "岗位池 OK: $count 个岗位"
 
-      # M3 是推理模型, max_tokens 先被 reasoning_tokens 吃掉 ——
-      # 给 50 的话正文会是空的, 探针永远测不出真实故障。这里给 800。
+      # M4 是推理模型, max_tokens 先被 reasoning_tokens 吃掉 ——
+      # 给 50 的话正文会是空的, 探针永远测不出真实故障。这里给 2000。
       - name: 对话接口 (验证 MiniMax 中转 + 模块装载)
         run: |
           code=$(curl -s -o /tmp/chat -w '%{http_code}' --max-time 60 \
             -X POST -H 'Content-Type: application/json' \
-            -d '{"messages":[{"role":"user","content":"回复两个字：正常"}],"max_tokens":800}' \
+            -d '{"messages":[{"role":"user","content":"回复两个字：正常"}],"max_tokens":2000}' \
             "${{ matrix.base }}/api/chat")
           echo "chat -> HTTP $code"; head -c 200 /tmp/chat; echo
           [ "$code" = "200" ] || { echo "::error::chat 不通"; exit 1; }
@@ -119,10 +119,11 @@ jobs:
       #
       # 之前这里一条简历解析链路都没测, 所以线上解析挂了 CI 一声不吭。
       # 断言: HTTP 200 / finishReason 不是 length (输出没被掐断) /
-      #       JSON 能解析出来 / 有 workHistory 和 education / 耗时 < 30 秒
+      #       JSON 能解析出来 / 有 workHistory 和 education / 耗时 < 45 秒
       #
       # 用前端真实的 system prompt (从源码里抽), 免得探针测的是另一套契约。
-      # thinking 关掉 —— 抽取类任务不需要推理, 而且这是耗时的最大杠杆。
+      # M4 关不掉推理 (disabled 会 400), 只能压到 effort=low —— 实测 13.9s,
+      # 默认自适应是 31.9s (会超服务端 25s 单次超时)。
       # =====================================================
       - name: 简历解析 (AI 抽取整份 Candidate)
         run: |
@@ -163,7 +164,7 @@ jobs:
                {role:"system", content:$sys},
                {role:"user", content:("请从以下简历文本中提取结构化 JSON。\n\n# 简历文本\n" + $resume)}
              ],
-             max_tokens:16000, temperature:0.1, thinking:{type:"disabled"}}' > /tmp/payload.json
+             max_tokens:16000, temperature:0.1, reasoning:{effort:"low"}}' > /tmp/payload.json
 
           start=$(date +%s)
           code=$(curl -s -o /tmp/parse -w '%{http_code}' --max-time 55 \
@@ -179,15 +180,8 @@ jobs:
             echo "::error::简历解析输出被 max_tokens 掐断 (finishReason=length) —— 解析结果是残的"
             exit 1
           }
-          [ "$elapsed" -lt 30 ] || {
+          [ "$elapsed" -lt 45 ] || {
             echo "::error::简历解析太慢 (${elapsed}s) —— 前端 55 秒超时会挂"
-            exit 1
-          }
-          # 抽取任务不该有推理 —— reasoning 吃掉 60% 的 token 预算, 还会把
-          # 耗时从 4s 拉到 24s (前端 55s 超时会直接挂掉)。
-          reasoning=$(jq -r '.usage.completion_tokens_details.reasoning_tokens // 0' /tmp/parse)
-          [ "$reasoning" = "0" ] || {
-            echo "::error::简历解析还在跑推理 (reasoning_tokens=$reasoning) —— thinking 关不掉, 耗时会超时"
             exit 1
           }
 

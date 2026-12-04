@@ -1,5 +1,5 @@
 // =====================================================
-// Netlify Function - MiniMax M3 代理 (国内可访问的镜像部署)
+// Netlify Function - MiniMax M4 代理 (国内可访问的镜像部署)
 //
 // 业务逻辑与 Vercel 那套共用 server/minimax.ts, 这里只做 req/res 的适配。
 // =====================================================
@@ -65,6 +65,7 @@ export default async function handler(req: Request): Promise<Response> {
     temperature?: number;
     model?: string;
     thinking?: { type?: string };
+    reasoning?: { effort?: string };
   };
 
   const messages = body.messages;
@@ -88,10 +89,10 @@ export default async function handler(req: Request): Promise<Response> {
     ? Math.min(Math.max(body.temperature, 0), 2)
     : 0.5;
 
-  // 思考开关白名单 —— 只认 disabled / adaptive, 其他一律按默认(开推理)处理。
-  // 简历解析会传 disabled: 实测关推理后 2.8s / 6.1s, 带推理 16.9s / 24.1s。
-  const thinking = body.thinking?.type === 'disabled' ? 'disabled'
-    : body.thinking?.type === 'adaptive' ? 'adaptive'
+  // 推理强度 —— M4 关不掉推理 (thinking:{type:"disabled"} 会 400), 只能压到 effort=low。
+  // 兼容旧前端: 缓存的 bundle 还会发 thinking.type==="disabled", 一律当成 effort=low。
+  const effort = body.reasoning?.effort === 'low' || body.thinking?.type === 'disabled'
+    ? 'low'
     : undefined;
 
   try {
@@ -101,7 +102,7 @@ export default async function handler(req: Request): Promise<Response> {
       maxTokens,
       temperature,
       model: body.model || DEFAULT_MODEL,
-      thinking,
+      effort,
       // 上游 5xx / 429 / 网络抖动重试一次 —— 单次 25s + 退避, 两次最坏 51s < 平台 60s
       retries: 1,
     });

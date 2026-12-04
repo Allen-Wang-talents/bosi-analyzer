@@ -1,5 +1,5 @@
 // =====================================================
-// MiniMax M3 调用 —— Vercel 和 Netlify 两套部署共用这一份
+// MiniMax M4 调用 —— Vercel 和 Netlify 两套部署共用这一份
 //
 // 框架无关: 只收发普通对象, 不碰 req/res。
 // =====================================================
@@ -7,7 +7,7 @@
 import { stripThinkingTags } from '../shared/rankParse.ts';
 
 export const MINIMAX_API_URL = 'https://api.minimaxi.com/v1/chat/completions';
-export const DEFAULT_MODEL = 'MiniMax-M3';
+export const DEFAULT_MODEL = 'MiniMax-M4';
 
 export type ChatMessage = { role: string; content: string };
 
@@ -36,7 +36,7 @@ export function upstreamMessage(status: number): string {
   return `上游服务错误 (${status})`;
 }
 
-/** 去除 MiniMax M3 的 推理块 */
+/** 去除模型正文里可能带的推理块 */
 export { stripThinkingTags };
 
 /** 简单的 IP 限流（in-memory，仅同实例有效） */
@@ -59,16 +59,18 @@ export function createRateLimiter(windowMs: number, max: number) {
 }
 
 /**
- * 思考开关。MiniMax-M3 省略 thinking 时默认开推理, 推理 token 计入 max_tokens
- * 且占输出的 60% 左右 —— 对「从简历里抽字段」这种不需要推理的任务, 白付这份钱
- * 还把正文预算挤爆 (实测 max_tokens=1500 时正文被掐成半截 JSON)。
+ * 推理强度。M4 **强制开推理, 关不掉** —— 发 thinking:{type:"disabled"} 会 400:
+ *   model "MiniMax-M4" requires adaptive thinking; thinking.type="disabled"
+ *   (including reasoning.effort=none) is not allowed (2013)
+ * 所以这里只能在「省一点」和「模型自己决定」之间选:
  *
- *   disabled → 直接作答, 实测 2.8s / 6.1s (带推理是 16.9s / 24.1s)
- *   adaptive → 开推理 (M3 默认行为)
+ *   low      → reasoning:{effort:"low"}, 抽取类任务用。同一份简历实测 13.9s
+ *              (M3 关推理是 7.8s, M4 默认是 31.9s —— 默认会超 25s 单次超时)
+ *   不传      → M4 自适应默认, 问答/润色这类推理型任务用
  *
- * 注意: M3.1-Flash 不允许 disabled (会 400), 所以模型仍用 M3。
+ * 推理 token 计入 max_tokens, 所以各调用方的预算都要给推理留出余量。
  */
-export type ThinkingMode = 'disabled' | 'adaptive';
+export type ReasoningEffort = 'low';
 
 /** 单次尝试的上游超时。两次尝试 + 退避 = 51s, 仍在平台 60s 之内 */
 const ATTEMPT_TIMEOUT_MS = 25_000;
@@ -87,8 +89,10 @@ export async function callMiniMax(opts: {
   maxTokens: number;
   temperature: number;
   model?: string;
-  /** 思考开关。不传 = 保持 MiniMax 默认 (开推理) */
-  thinking?: ThinkingMode;
+  /** 推理强度。不传 = M4 自适应默认 */
+  effort?: ReasoningEffort;
+  /** 单次尝试的超时。不传 = ATTEMPT_TIMEOUT_MS */
+  timeoutMs?: number;
   /** 额外重试次数。默认 0 —— 精排是批量调用, 重试会成倍放大耗时 */
   retries?: number;
 }): Promise<MiniMaxResult> {
@@ -117,7 +121,8 @@ async function callOnce(opts: {
   maxTokens: number;
   temperature: number;
   model?: string;
-  thinking?: ThinkingMode;
+  effort?: ReasoningEffort;
+  timeoutMs?: number;
 }): Promise<MiniMaxResult> {
   const body: Record<string, unknown> = {
     model: opts.model || DEFAULT_MODEL,
@@ -125,7 +130,7 @@ async function callOnce(opts: {
     temperature: opts.temperature,
     messages: opts.messages,
   };
-  if (opts.thinking) body.thinking = { type: opts.thinking };
+  if (opts.effort) body.reasoning = { effort: opts.effort };
 
   const upstream = await fetch(MINIMAX_API_URL, {
     method: 'POST',
@@ -135,7 +140,7 @@ async function callOnce(opts: {
     },
     body: JSON.stringify(body),
     // 上游挂住就把函数挂到平台上限 —— 必须自己设超时
-    signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS),
+    signal: AbortSignal.timeout(opts.timeoutMs ?? ATTEMPT_TIMEOUT_MS),
   });
 
   if (!upstream.ok) {

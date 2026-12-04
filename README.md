@@ -73,7 +73,7 @@ node scripts/match-explain.ts --resume /tmp/简历.txt --explain <岗位id>
 
 ## 首次使用配置
 
-### 1. 配置 MiniMax M3 API Key
+### 1. 配置 MiniMax M4 API Key
 - 右上角 **设置** → **API Key** 标签
 - 从 [api.minimaxi.com](https://api.minimaxi.com/) 获取 API Key
 - 粘贴并保存（Key 仅存在本地浏览器 localStorage）

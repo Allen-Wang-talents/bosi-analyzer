@@ -11,8 +11,12 @@
 import { parseRankItems, type RankItem } from '../shared/rankParse.ts';
 import { callMiniMax, upstreamMessage, UpstreamError, DEFAULT_MODEL, type ChatMessage } from './minimax.ts';
 
-export const MAX_TOKENS = 8000;
+export const MAX_TOKENS = 16000;
 export const BATCH_SIZE = 10;
+// 一次问几个岗位。M4 问 10 个要 80s+ (超平台 60s 上限), 问 5 个实测 18.7s。
+export const RANK_CHUNK = 5;
+/** 单批的上游超时 —— 批次并行, 墙钟约等于单批耗时 */
+const RANK_ATTEMPT_TIMEOUT_MS = 45_000;
 
 export type CandidateBrief = {
   title?: string;
@@ -138,6 +142,11 @@ async function callMiniMaxRank(
     maxTokens: MAX_TOKENS,
     temperature: 0.3,
     model: DEFAULT_MODEL,
+    // M4 默认自适应推理实测 90s, 必超 60s 平台上限
+    effort: 'low',
+    // 分批是并行跑的, 墙钟 ≈ 单批耗时, 所以单批可以给到 45s (平台上限 60s)。
+    // 用默认的 25s 会有一批经常撞线 → 只拿到一半岗位。
+    timeoutMs: RANK_ATTEMPT_TIMEOUT_MS,
   });
   return { items: parseRankItems(result.content), finishReason: result.finishReason };
 }
@@ -182,23 +191,40 @@ export async function rankJobs(opts: {
     return { results: [], degraded: true, error: `一次最多精排 ${BATCH_SIZE} 个岗位` };
   }
 
-  try {
-    const results = await rankBatch(apiKey, sanitizeCandidate(candidate), list);
-    // 模型少返回了岗位 (reason/gaps 都空的那条会被 parseRankItems 丢掉) ——
-    // 记一笔, 前端要知道自己只拿到了一部分
-    if (results.length < list.length) {
-      console.warn(`[rank] 模型只返回了 ${results.length}/${list.length} 个岗位的结论`);
-    }
-    return { results, degraded: false };
-  } catch (err) {
+  // M4 一次问不完 10 个岗位 —— 按 RANK_CHUNK 切开并行问, 单批失败只丢那一批
+  const chunks: JobBrief[][] = [];
+  for (let i = 0; i < list.length; i += RANK_CHUNK) {
+    chunks.push(list.slice(i, i + RANK_CHUNK));
+  }
+
+  const brief = sanitizeCandidate(candidate);
+  let firstError: unknown;
+  const settled = await Promise.all(
+    chunks.map((chunk) =>
+      rankBatch(apiKey, brief, chunk).catch((err) => {
+        firstError ??= err;
+        console.error('[rank] 一批精排失败:', err);
+        return [] as RankItem[];
+      }),
+    ),
+  );
+  const results = settled.flat();
+
+  if (!results.length) {
     // 上游的原始报错里带着上游返回的内容, 别原样吐给前端
     const message =
-      err instanceof UpstreamError
-        ? upstreamMessage(err.status)
-        : err instanceof Error
-          ? err.message
-          : String(err);
-    console.error('[rank] 精排失败:', err);
+      firstError instanceof UpstreamError
+        ? upstreamMessage(firstError.status)
+        : firstError instanceof Error
+          ? firstError.message
+          : '精排失败，请稍后重试';
     return { results: [], degraded: true, error: message };
   }
+
+  // 模型少返回了岗位 (reason/gaps 都空的那条会被 parseRankItems 丢掉) ——
+  // 记一笔, 前端要知道自己只拿到了一部分
+  if (results.length < list.length) {
+    console.warn(`[rank] 模型只返回了 ${results.length}/${list.length} 个岗位的结论`);
+  }
+  return { results, degraded: false };
 }

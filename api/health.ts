@@ -28,7 +28,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   // 从真正发请求的那个模块里取型号 —— 写死字符串的话, 换模型之后
   // 健康检查还在报旧型号, 排查的人会被带偏
-  let model = 'MiniMax-M3';
+  let model = 'MiniMax-M4';
   try {
     model = (await loadMinimax()).DEFAULT_MODEL;
   } catch (err) {
