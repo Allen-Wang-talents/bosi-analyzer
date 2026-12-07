@@ -30,7 +30,7 @@ jobs:
           - name: Vercel
             base: https://bosi-analyzer.vercel.app
           - name: Netlify
-            base: https://bosi-analyzer.netlify.app
+            base: https://bosi-talent.netlify.app
     steps:
       # 简历解析探针要用前端真实的 system prompt —— 从源码里抽出来,
       # 这样探针测的是线上真实契约, 而不是自己编的一套简化 prompt。

@@ -33,7 +33,7 @@ function setCors(res: VercelResponse) {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 }
 
-const MIRROR_URL = process.env.JOBS_MIRROR_URL ?? 'https://bosi-analyzer.netlify.app';
+const MIRROR_URL = process.env.JOBS_MIRROR_URL ?? 'https://bosi-talent.netlify.app';
 const MIRROR_TTL_MS = 5 * 60 * 1000;
 let mirrorCache: { payload: unknown; fetchedAt: number } | null = null;
 
