@@ -25,6 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      # 两个站串行跑 —— 探针都打同一个 MiniMax Key, 并行时容易撞上游限流(429)变成假红
+      max-parallel: 1
       matrix:
         include:
           - name: Vercel
@@ -101,11 +103,16 @@ jobs:
       # 给 50 的话正文会是空的, 探针永远测不出真实故障。这里给 2000。
       - name: 对话接口 (验证 MiniMax 中转 + 模块装载)
         run: |
-          code=$(curl -s -o /tmp/chat -w '%{http_code}' --max-time 60 \
-            -X POST -H 'Content-Type: application/json' \
-            -d '{"messages":[{"role":"user","content":"回复两个字：正常"}],"max_tokens":2000}' \
-            "${{ matrix.base }}/api/chat")
-          echo "chat -> HTTP $code"; head -c 200 /tmp/chat; echo
+          # 上游限流(429)是暂时性的, 重试几次再判红 —— 否则每次撞限流都误报站点坏了
+          for attempt in 1 2 3; do
+            code=$(curl -s -o /tmp/chat -w '%{http_code}' --max-time 60 \
+              -X POST -H 'Content-Type: application/json' \
+              -d '{"messages":[{"role":"user","content":"回复两个字：正常"}],"max_tokens":2000}' \
+              "${{ matrix.base }}/api/chat")
+            echo "chat -> HTTP $code (第 $attempt 次)"; head -c 200 /tmp/chat; echo
+            [ "$code" != "429" ] && break
+            sleep 20
+          done
           [ "$code" = "200" ] || { echo "::error::chat 不通"; exit 1; }
           content=$(jq -r '.content // ""' /tmp/chat)
           [ -n "$(printf '%s' "$content" | tr -d '[:space:]')" ] || {

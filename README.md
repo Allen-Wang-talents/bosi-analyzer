@@ -184,7 +184,10 @@ Vercel 环境变量：
 Netlify 的 `*.netlify.app` 能直连，这套镜像就是为此存在的 —— **和 Vercel 跑的是同一份代码**
 （业务逻辑在 `server/`，只有 req/res 适配层各写一份：Vercel 用 `api/`，Netlify 用 `netlify/functions/`）。
 
-线上地址：<https://bosi-analyzer.netlify.app>
+线上地址：<https://bosi-talent.netlify.app>
+
+站点 ID `d9c2baa9-044c-46b6-858c-0bb3f846dfef`，账号 `wfxqz@qq.com`（2026-12-07 新开的免费账号）。
+旧站 `bosi-analyzer.netlify.app` 因为账号额度耗尽（403 `Account credit usage exceeded`）已废弃。
 
 ```bash
 # CLI 装在临时目录，不污染系统 npm
@@ -195,8 +198,12 @@ cd ~/Allen\ claude\ code/resume-analyzer
 
 # --no-build = 不跑构建，所以 dist/ 必须是刚构建出来的
 npm run build
-netlify deploy --prod --no-build --dir=dist --functions=netlify/functions
+NETLIFY_AUTH_TOKEN=<新账号个人令牌> \
+  netlify deploy --prod --no-build --dir=dist --functions=netlify/functions \
+  --site d9c2baa9-044c-46b6-858c-0bb3f846dfef
 ```
+
+**别关联 GitHub** —— 每次 push 都烧构建额度，手动 `deploy --no-build` 才不花构建分钟数。
 
 **四个必须知道的坑：**
 
@@ -211,6 +218,13 @@ netlify deploy --prod --no-build --dir=dist --functions=netlify/functions
    body 形如 `[{"key": "...", "values": [{"context": "production", "value": "..."}]}]`。
    **不要带 `scopes` 字段** —— 免费计划会报 403「Upgrade your Netlify account to set specific scopes」。
 4. **改了环境变量必须重新部署**，函数运行时环境变量是部署时注入的。
+5. **飞书刷新令牌一次性，别拿旧的一对去覆盖线上正在用的那对。** 函数自己刷新后会把新的一对写回 Blobs，
+   这时如果从别处（比如旧站、本地备份）抄一对旧的覆盖上去，等于把线上唯一能用的刷新令牌换成已作废的
+   （报 `20064 refresh token revoked`），岗位池立刻降级、且**只能靠重新授权恢复**。
+   真要换令牌：先确认 Blob 里那对已失效（用 refresh_token 打一次 `accounts.feishu.cn/oauth/v3/token` 试），
+   再用设备码授权（`POST accounts.feishu.cn/oauth/v1/device_authorization` → 用户确认 →
+   `POST accounts.feishu.cn/oauth/v3/token`，`grant_type=urn:ietf:params:oauth:grant-type:device_code`）
+   签一对全新的写进去。
 
 Netlify 环境变量：
 
