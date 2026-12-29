@@ -150,6 +150,12 @@ html {
   );
 }
 
+/* 轮播主图里的巨型描边水印字: 字身透明, 只留一圈描边, 描边色由内联 --wm 给 */
+.hero-watermark {
+  color: transparent;
+  -webkit-text-stroke: 1px var(--wm, rgba(255, 255, 255, 0.2));
+}
+
 /* logo 滚动带 */
 .marquee-track {
   animation: marquee-scroll 46s linear infinite;
